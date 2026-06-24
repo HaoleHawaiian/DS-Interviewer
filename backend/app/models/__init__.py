@@ -102,6 +102,7 @@ class Job(Base):
     industry: Mapped[Industry] = mapped_column(Enum(Industry, name="industry_enum"))
     company_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     external_job_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    posting_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     documents: Mapped[list["Document"]] = relationship(back_populates="job", cascade="all, delete-orphan")

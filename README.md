@@ -1,21 +1,21 @@
 # DS-Interviewer
 
-RAG-powered mock interview prep for data roles. Upload job descriptions and interview questions, share a link, and practice with three interviewer personas powered by local Ollama.
+RAG-powered mock interview prep for data roles. Paste a job posting URL, practice with three interviewer personas, and get questions grounded in a shared library of role-specific job descriptions stored in this repository.
 
 ## Features
 
-- **Job-scoped interviews** — each shareable link targets a specific role, level, and industry
+- **Job URL flow** — users paste a job posting URL; the app parses it and starts a mock interview
+- **General job description library** — role-specific docs live in `job-descriptions/` and sync from GitHub
 - **Three personas** — Company Recruiter, Hiring Manager, Stakeholder (VP)
 - **18 role/level combos** — Business Analyst, Data Analyst, Data Scientist, Data Engineer, AI Engineer, ML Engineer × Mid/Senior/Staff
 - **12 industries** — Technology, Financial Services, Healthcare, and more
-- **Document upload** — local folder upload or Google Drive folder import (PDF, TXT, MD, Google Docs)
-- **RAG retrieval** — pgvector cosine search scoped to the job's documents
+- **RAG retrieval** — pgvector cosine search over the general library, boosted by role/level
 
 ## Architecture
 
 ```
-Admin uploads docs → chunk + embed (Ollama) → pgvector
-User chats → retrieve job context → persona prompt → Ollama chat
+Admin syncs job-descriptions/ from GitHub → chunk + embed (Ollama) → pgvector
+User pastes job URL → parse posting → chat with RAG from general library
 ```
 
 ## Prerequisites
@@ -72,24 +72,21 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000/admin](http://localhost:3000/admin), enter your `ADMIN_API_KEY` from `.env`, create a job, upload a folder or Google Drive folder, and copy the share link.
+Open [http://localhost:3000](http://localhost:3000) to paste a job posting URL and start a mock interview.
 
-For Google Drive imports, set `NEXT_PUBLIC_GOOGLE_CLIENT_ID` in `.env` and enable both APIs in Google Cloud (see below).
+Open [http://localhost:3000/admin](http://localhost:3000/admin), enter your `ADMIN_API_KEY` from `.env`, and click **Sync from GitHub** to index the `job-descriptions/` folder.
 
-### Google Drive & Docs API setup
+### GitHub library setup
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create or select a project
-3. Enable **Google Drive API** and **Google Docs API** (APIs & Services → Library)
-4. Create an **OAuth 2.0 Client ID** (Web application) under APIs & Services → Credentials
-5. Add authorized JavaScript origin: `http://localhost:3000` (and your production URL)
-6. Copy the Client ID into your root `.env`:
+1. Add job descriptions under `job-descriptions/` (see `job-descriptions/README.md` for folder conventions)
+2. Set in your root `.env`:
    ```
-   NEXT_PUBLIC_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+   GITHUB_REPO=owner/repo
+   GITHUB_TOKEN=          # optional for public repos
+   GITHUB_BRANCH=main
+   GITHUB_LIBRARY_PATH=job-descriptions
    ```
-7. Restart the frontend
-
-Google Docs are fetched via the **Docs API** with `includeTabsContent=true`, so **all tabs** (including nested child tabs) are extracted and indexed. Each tab is prefixed with a `## Tab Title` header in the indexed text.
+3. Restart the backend and sync from `/admin`
 
 ## Learning RAG
 
@@ -117,9 +114,9 @@ Each persona uses a different system prompt template (`backend/app/prompts/perso
 
 If questions feel generic:
 
-- Upload more specific job descriptions and question docs
+- Add more role-specific files under `job-descriptions/` and re-sync from `/admin`
 - Check source citations in debug mode
-- Ensure documents are uploaded to the correct job (chunks are filtered by `job_id`)
+- Confirm the job posting URL was parsed correctly (role/level inference)
 
 ## API Overview
 
@@ -127,12 +124,13 @@ If questions feel generic:
 |----------|------|-------------|
 | `GET /api/meta/roles` | Public | Role/level dropdown options |
 | `GET /api/meta/industries` | Public | Industry dropdown options |
+| `POST /api/interview/from-url` | Public | Create interview from job posting URL |
 | `GET /api/jobs/{slug}` | Public | Job metadata |
 | `POST /api/interview/{slug}/chat` | Public | Streaming chat (NDJSON) |
-| `POST /api/admin/jobs` | Admin key | Create job |
-| `POST /api/admin/jobs/{id}/documents` | Admin key | Upload & index single document |
-| `POST /api/admin/jobs/{id}/documents/batch` | Admin key | Upload local folder (multiple files) |
-| `POST /api/admin/jobs/{id}/documents/google-drive` | Admin key | Import Google Drive folder |
+| `POST /api/admin/jobs` | Admin key | Create job (optional) |
+| `POST /api/admin/jobs/{id}/documents/batch` | Admin key | Upload local folder to a job |
+| `POST /api/admin/library/documents/github-sync` | Admin key | Sync `job-descriptions/` from GitHub |
+| `GET /api/admin/library/github-status` | Admin key | GitHub library configuration status |
 
 Admin requests require header: `X-Admin-Key: your-key`
 

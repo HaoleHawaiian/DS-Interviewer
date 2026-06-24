@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { JobUrlForm } from "@/components/JobUrlForm";
 
 export default function Home() {
   return (
@@ -8,20 +9,19 @@ export default function Home() {
           RAG Interview Prep
         </p>
         <h1 className="mt-3 text-4xl font-bold tracking-tight text-slate-900">
-          Practice interviews tailored to your job
+          Practice for the job you&apos;re interviewing for
         </h1>
         <p className="mt-4 max-w-2xl text-lg text-slate-600">
-          Upload job descriptions and interview questions, share a link, and practice
-          with three interviewer personas: recruiter, hiring manager, and stakeholder.
+          Paste the link to your job posting. We&apos;ll analyze it and run a mock
+          interview using general role-specific job descriptions from our knowledge base.
         </p>
-        <div className="mt-8 flex flex-wrap gap-3">
-          <Link
-            href="/admin"
-            className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700"
-          >
-            Go to Admin
+        <JobUrlForm />
+        <p className="mt-4 text-sm text-slate-500">
+          Admin?{" "}
+          <Link href="/admin" className="text-indigo-600 hover:underline">
+            Sync job descriptions from GitHub
           </Link>
-        </div>
+        </p>
       </section>
 
       <section className="grid gap-6 md:grid-cols-3">
@@ -47,14 +47,6 @@ export default function Home() {
             <p className="mt-2 text-sm text-slate-600">{item.desc}</p>
           </div>
         ))}
-      </section>
-
-      <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Supported roles</h2>
-        <p className="mt-2 text-sm text-slate-600">
-          Business Analyst, Data Analyst, Data Scientist, Data Engineer, AI Engineer,
-          and ML Engineer at Mid, Senior, and Staff levels across 12 industries.
-        </p>
       </section>
     </div>
   );

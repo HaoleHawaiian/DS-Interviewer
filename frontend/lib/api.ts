@@ -51,6 +51,7 @@ export interface Job {
   title: string;
   share_url: string;
   created_at: string;
+  inferred_title?: string | null;
 }
 
 export interface Document {
@@ -65,6 +66,15 @@ export interface Document {
 export interface UploadError {
   filename: string;
   error: string;
+}
+
+export interface GitHubLibraryStatus {
+  configured: boolean;
+  source: "github" | "local" | "none";
+  repo: string;
+  branch: string;
+  library_path: string;
+  local_path: string;
 }
 
 export interface BatchUploadResponse {
@@ -85,7 +95,13 @@ export interface SourceCitation {
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch(`${API_URL}${path}`, options);
   if (!response.ok) {
-    const detail = await response.text();
+    let detail = await response.text();
+    try {
+      const parsed = JSON.parse(detail) as { detail?: string };
+      if (parsed.detail) detail = parsed.detail;
+    } catch {
+      // keep raw text
+    }
     throw new Error(detail || response.statusText);
   }
   if (response.status === 204) {
@@ -98,6 +114,12 @@ export const api = {
   getRoles: () => request<RoleOption[]>("/api/meta/roles"),
   getIndustries: () => request<IndustryOption[]>("/api/meta/industries"),
   getJob: (slug: string) => request<Job>(`/api/jobs/${slug}`),
+  startInterviewFromUrl: (jobUrl: string) =>
+    request<Job>("/api/interview/from-url", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job_url: jobUrl }),
+    }),
   listJobs: (adminKey: string) =>
     request<Job[]>("/api/admin/jobs", {
       headers: { "X-Admin-Key": adminKey },
@@ -162,17 +184,51 @@ export const api = {
       body: form,
     });
   },
-  ingestGoogleDriveFolder: (
+  uploadLibraryBatch: (
     adminKey: string,
-    jobId: string,
+    role: Role,
+    level: Level,
+    docType: DocType,
+    files: File[],
+    inferDocType: boolean
+  ) => {
+    const form = new FormData();
+    form.append("role", role);
+    form.append("level", level);
+    form.append("doc_type", docType);
+    form.append("infer_doc_type", String(inferDocType));
+    form.append(
+      "relative_paths",
+      JSON.stringify(files.map((file) => file.webkitRelativePath || file.name))
+    );
+    for (const file of files) {
+      form.append("files", file);
+    }
+    return request<BatchUploadResponse>("/api/admin/library/documents/batch", {
+      method: "POST",
+      headers: { "X-Admin-Key": adminKey },
+      body: form,
+    });
+  },
+  listLibraryDocuments: (adminKey: string) =>
+    request<Document[]>("/api/admin/library/documents", {
+      headers: { "X-Admin-Key": adminKey },
+    }),
+  getGitHubLibraryStatus: (adminKey: string) =>
+    request<GitHubLibraryStatus>("/api/admin/library/github-status", {
+      headers: { "X-Admin-Key": adminKey },
+    }),
+  syncLibraryFromGitHub: (
+    adminKey: string,
     body: {
-      folder_url: string;
-      access_token: string;
+      default_role: Role;
+      default_level: Level;
       doc_type: DocType;
       infer_doc_type: boolean;
+      clear_existing: boolean;
     }
   ) =>
-    request<BatchUploadResponse>(`/api/admin/jobs/${jobId}/documents/google-drive`, {
+    request<BatchUploadResponse>("/api/admin/library/documents/github-sync", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

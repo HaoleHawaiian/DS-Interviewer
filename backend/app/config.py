@@ -31,6 +31,11 @@ class Settings(BaseSettings):
     chunk_size: int = 800
     chunk_overlap: int = 100
     retrieval_top_k: int = 5
+    github_repo: str = ""
+    github_token: str = ""
+    github_branch: str = "main"
+    github_library_path: str = "job-descriptions"
+    library_local_path: str = "job-descriptions"
 
     @property
     def cors_origin_list(self) -> list[str]:

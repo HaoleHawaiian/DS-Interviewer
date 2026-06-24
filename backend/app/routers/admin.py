@@ -9,17 +9,28 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_db
 from app.dependencies import verify_admin_key
-from app.models import DocType, Document, DocumentChunk, Job, format_job_title
+from app.models import DocType, Document, DocumentChunk, Job, Level, Role, format_job_title
 from app.schemas import (
     BatchUploadResponse,
     DocumentResponse,
-    GoogleDriveIngestRequest,
+    GitHubLibraryStatus,
+    GitHubLibrarySyncRequest,
     JobCreate,
     JobResponse,
     UploadError,
 )
-from app.services.google_drive import download_drive_file, list_folder_files, parse_folder_id
-from app.services.ingest import ingest_document, ingest_documents_batch
+from app.services.github_library import list_library_files
+from app.services.local_library import (
+    list_local_library_files,
+    local_library_available,
+    resolve_library_root,
+)
+from app.services.ingest import (
+    ingest_document,
+    ingest_documents_batch,
+    ingest_library_documents_batch,
+    sync_github_library,
+)
 from app.utils import generate_unique_slug
 
 router = APIRouter(prefix="/api/admin", tags=["admin"], dependencies=[Depends(verify_admin_key)])
@@ -47,15 +58,43 @@ async def _chunk_count(db: AsyncSession, document_id: uuid.UUID) -> int:
     return count or 0
 
 
-def _to_document_response(document: Document, chunk_count: int) -> DocumentResponse:
+def _to_document_response(document: Document, chunk_count: int | None) -> DocumentResponse:
     return DocumentResponse(
         id=document.id,
         job_id=document.job_id,
         doc_type=document.doc_type,
         filename=document.filename,
         uploaded_at=document.uploaded_at,
-        chunk_count=chunk_count,
+        chunk_count=int(chunk_count or 0),
     )
+
+
+async def _list_documents_with_chunk_counts(
+    db: AsyncSession,
+    job_id: uuid.UUID | None = None,
+) -> list[DocumentResponse]:
+    query = select(Document).order_by(Document.uploaded_at.desc())
+    if job_id is None:
+        query = query.where(Document.job_id.is_(None))
+    else:
+        query = query.where(Document.job_id == job_id)
+
+    result = await db.execute(query)
+    documents = result.scalars().all()
+    responses: list[DocumentResponse] = []
+    for document in documents:
+        chunk_count = await _chunk_count(db, document.id)
+        responses.append(_to_document_response(document, chunk_count))
+    return responses
+
+
+async def _load_library_files() -> list[tuple[str, str, bytes]]:
+    if settings.github_repo:
+        github_files = await list_library_files()
+        return [(f.path, f.path, f.content) for f in github_files]
+
+    local_files = list_local_library_files()
+    return [(f.path, f.path, f.content) for f in local_files]
 
 
 async def _get_job_or_404(db: AsyncSession, job_id: uuid.UUID) -> Job:
@@ -164,50 +203,47 @@ async def upload_documents_batch(
     )
 
 
-@router.post("/jobs/{job_id}/documents/google-drive", response_model=BatchUploadResponse)
-async def ingest_google_drive_folder(
-    job_id: uuid.UUID,
-    payload: GoogleDriveIngestRequest,
+@router.get("/jobs/{job_id}/documents", response_model=list[DocumentResponse])
+async def list_documents(job_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> list[DocumentResponse]:
+    await _get_job_or_404(db, job_id)
+    return await _list_documents_with_chunk_counts(db, job_id=job_id)
+
+
+@router.post("/library/documents/batch", response_model=BatchUploadResponse)
+async def upload_library_documents_batch(
+    role: Role = Form(...),
+    level: Level = Form(...),
+    doc_type: DocType = Form(...),
+    infer_doc_type: bool = Form(True),
+    relative_paths: str = Form("[]"),
+    files: list[UploadFile] = File(...),
     db: AsyncSession = Depends(get_db),
 ) -> BatchUploadResponse:
-    job = await _get_job_or_404(db, job_id)
+    if not files:
+        raise HTTPException(status_code=400, detail="No files provided")
 
     try:
-        folder_id = parse_folder_id(payload.folder_url)
-        drive_files = await list_folder_files(payload.access_token, folder_id)
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail="Google Drive access failed. Check your token and folder permissions.",
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        paths = json.loads(relative_paths)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Invalid relative_paths JSON") from exc
 
-    if not drive_files:
-        raise HTTPException(status_code=400, detail="No supported files found in that folder")
+    if not isinstance(paths, list):
+        raise HTTPException(status_code=400, detail="relative_paths must be a JSON array")
 
     file_payloads: list[tuple[str, str, bytes]] = []
-    prefetch_errors: list[UploadError] = []
+    for index, upload in enumerate(files):
+        if not upload.filename:
+            continue
+        relative_path = paths[index] if index < len(paths) else upload.filename
+        content = await upload.read()
+        file_payloads.append((relative_path, upload.filename, content))
 
-    for drive_file in drive_files:
-        try:
-            filename, content = await download_drive_file(payload.access_token, drive_file)
-            file_payloads.append((drive_file.relative_path, filename, content))
-        except Exception as exc:
-            prefetch_errors.append(
-                UploadError(filename=drive_file.relative_path, error=str(exc))
-            )
-
-    results = await ingest_documents_batch(
-        db,
-        job,
-        file_payloads,
-        payload.doc_type,
-        payload.infer_doc_type,
+    results = await ingest_library_documents_batch(
+        db, role, level, file_payloads, doc_type, infer_doc_type
     )
 
     documents: list[DocumentResponse] = []
-    errors: list[UploadError] = list(prefetch_errors)
+    errors: list[UploadError] = []
 
     for result in results:
         if result.document:
@@ -224,19 +260,83 @@ async def ingest_google_drive_folder(
     )
 
 
-@router.get("/jobs/{job_id}/documents", response_model=list[DocumentResponse])
-async def list_documents(job_id: uuid.UUID, db: AsyncSession = Depends(get_db)) -> list[DocumentResponse]:
-    result = await db.execute(
-        select(Document, func.count(DocumentChunk.id))
-        .outerjoin(DocumentChunk, DocumentChunk.document_id == Document.id)
-        .where(Document.job_id == job_id)
-        .group_by(Document.id)
-        .order_by(Document.uploaded_at.desc())
+@router.post("/library/documents/github-sync", response_model=BatchUploadResponse)
+async def sync_library_from_github(
+    payload: GitHubLibrarySyncRequest,
+    db: AsyncSession = Depends(get_db),
+) -> BatchUploadResponse:
+    if not settings.github_repo and not local_library_available():
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Library sync is not configured. Set GITHUB_REPO in .env or add files "
+                "under job-descriptions/ in this repository."
+            ),
+        )
+
+    try:
+        file_payloads = await _load_library_files()
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="GitHub sync failed. Check GITHUB_REPO, GITHUB_TOKEN, and branch settings.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if payload.clear_existing:
+        library_docs = await db.execute(select(Document).where(Document.job_id.is_(None)))
+        for document in library_docs.scalars().all():
+            await db.delete(document)
+        await db.commit()
+
+    results = await sync_github_library(
+        db,
+        file_payloads,
+        payload.default_role,
+        payload.default_level,
+        payload.doc_type,
+        payload.infer_doc_type,
     )
-    docs = []
-    for document, chunk_count in result.all():
-        docs.append(_to_document_response(document, chunk_count))
-    return docs
+
+    documents: list[DocumentResponse] = []
+    errors: list[UploadError] = []
+
+    for result in results:
+        if result.document:
+            chunk_count = await _chunk_count(db, result.document.id)
+            documents.append(_to_document_response(result.document, chunk_count))
+        elif result.error:
+            errors.append(UploadError(filename=result.filename, error=result.error))
+
+    return BatchUploadResponse(
+        documents=documents,
+        succeeded=len(documents),
+        failed=len(errors),
+        errors=errors,
+    )
+
+
+@router.get("/library/github-status", response_model=GitHubLibraryStatus)
+async def github_library_status() -> GitHubLibraryStatus:
+    use_github = bool(settings.github_repo)
+    use_local = local_library_available()
+    source = "github" if use_github else "local" if use_local else "none"
+    local_root = resolve_library_root()
+
+    return GitHubLibraryStatus(
+        configured=use_github or use_local,
+        source=source,
+        repo=settings.github_repo,
+        branch=settings.github_branch,
+        library_path=settings.github_library_path,
+        local_path=str(local_root),
+    )
+
+
+@router.get("/library/documents", response_model=list[DocumentResponse])
+async def list_library_documents(db: AsyncSession = Depends(get_db)) -> list[DocumentResponse]:
+    return await _list_documents_with_chunk_counts(db)
 
 
 @router.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

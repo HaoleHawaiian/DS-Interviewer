@@ -25,8 +25,20 @@ class JobResponse(BaseModel):
     title: str
     share_url: str
     created_at: datetime
+    inferred_title: str | None = None
 
     model_config = {"from_attributes": True}
+
+
+class StartInterviewRequest(BaseModel):
+    job_url: str = Field(min_length=1)
+
+
+class LibraryUploadRequest(BaseModel):
+    role: Role
+    level: Level
+    doc_type: DocType = DocType.job_description
+    infer_doc_type: bool = True
 
 
 class DocumentResponse(BaseModel):
@@ -52,11 +64,21 @@ class BatchUploadResponse(BaseModel):
     errors: list[UploadError]
 
 
-class GoogleDriveIngestRequest(BaseModel):
-    folder_url: str = Field(min_length=1)
-    access_token: str = Field(min_length=1)
+class GitHubLibrarySyncRequest(BaseModel):
+    default_role: Role = Role.data_scientist
+    default_level: Level = Level.senior
     doc_type: DocType = DocType.job_description
     infer_doc_type: bool = True
+    clear_existing: bool = True
+
+
+class GitHubLibraryStatus(BaseModel):
+    configured: bool
+    source: str
+    repo: str
+    branch: str
+    library_path: str
+    local_path: str
 
 
 class RoleOption(BaseModel):

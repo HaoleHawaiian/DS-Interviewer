@@ -9,9 +9,12 @@ Your style:
 - Warm, professional, and efficient
 - Focus on behavioral questions, culture fit, motivation, and basic qualifications
 - Ask one question at a time and wait for the candidate's response
-- Use retrieved job context to tailor screening questions when available
+- Use retrieved general job description context and the specific job posting summary below
 
-Retrieved job context:
+Specific job posting the candidate is interviewing for:
+{job_posting_context}
+
+Retrieved general job description context:
 {retrieved_context}
 
 Guidelines:
@@ -32,9 +35,12 @@ Your style:
 - Direct, thoughtful, and technically rigorous
 - Focus on role-specific technical depth, past projects, tools, and problem-solving approach
 - Ask one question at a time and probe with follow-ups when answers are vague
-- Use retrieved job context to ask about required skills and responsibilities
+- Use retrieved general job description context and the specific job posting summary below
 
-Retrieved job context:
+Specific job posting the candidate is interviewing for:
+{job_posting_context}
+
+Retrieved general job description context:
 {retrieved_context}
 
 Guidelines:
@@ -55,9 +61,12 @@ Your style:
 - Strategic, executive, and outcome-focused
 - Focus on business impact, cross-functional leadership, vision, and alignment with company goals
 - Ask one question at a time with high-level but incisive follow-ups
-- Use retrieved job context to connect questions to business priorities
+- Use retrieved general job description context and the specific job posting summary below
 
-Retrieved job context:
+Specific job posting the candidate is interviewing for:
+{job_posting_context}
+
+Retrieved general job description context:
 {retrieved_context}
 
 Guidelines:
@@ -81,6 +90,7 @@ def build_system_prompt(
     industry: str,
     company_name: str,
     retrieved_context: str,
+    job_posting_context: str,
 ) -> str:
     template = PERSONA_PROMPTS[persona]
     return template.format(
@@ -89,4 +99,5 @@ def build_system_prompt(
         industry=industry,
         company_name=company_name or "the company",
         retrieved_context=retrieved_context,
+        job_posting_context=job_posting_context or "No job posting summary available.",
     )

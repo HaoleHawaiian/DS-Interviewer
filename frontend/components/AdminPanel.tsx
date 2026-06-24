@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useState } from "react";
 import { DocumentUploadPanel } from "@/components/DocumentUploadPanel";
+import { GlobalLibraryPanel } from "@/components/GlobalLibraryPanel";
 import {
   api,
   Document,
@@ -138,8 +139,14 @@ export function AdminPanel() {
         </div>
       )}
 
+      {adminKey && <GlobalLibraryPanel adminKey={adminKey} />}
+
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Create Job</h2>
+        <h2 className="text-lg font-semibold text-slate-900">Create Job (optional)</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Users normally start interviews from the home page with a job URL. Use this for
+          manual testing only.
+        </p>
         <form onSubmit={createJob} className="mt-4 grid gap-4 md:grid-cols-2">
           <label className="block text-sm">
             <span className="text-slate-700">Role & Level</span>

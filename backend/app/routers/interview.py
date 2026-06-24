@@ -2,6 +2,7 @@ import json
 import uuid
 from typing import AsyncIterator
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
@@ -11,14 +12,16 @@ from app.config import settings
 from app.database import get_db
 from app.models import INDUSTRY_LABELS, InterviewSession, Job, LEVEL_LABELS, format_job_title
 from app.prompts.personas import build_system_prompt
-from app.schemas import ChatRequest, JobResponse, SessionResponse, SourceCitation
+from app.schemas import ChatRequest, JobResponse, SessionResponse, SourceCitation, StartInterviewRequest
+from app.services.job_url import parse_job_url
 from app.services.llm import get_llm_client
-from app.services.rag import format_retrieved_context, retrieve_chunks
+from app.services.rag import format_retrieved_context, retrieve_general_chunks
+from app.utils import generate_unique_slug
 
 router = APIRouter(tags=["interview"])
 
 
-def _job_response(job: Job) -> JobResponse:
+def _job_response(job: Job, inferred_title: str | None = None) -> JobResponse:
     return JobResponse(
         id=job.id,
         slug=job.slug,
@@ -30,7 +33,56 @@ def _job_response(job: Job) -> JobResponse:
         title=format_job_title(job.role, job.level),
         share_url=f"{settings.frontend_url}/interview/{job.slug}",
         created_at=job.created_at,
+        inferred_title=inferred_title,
     )
+
+
+@router.post("/api/interview/from-url", response_model=JobResponse)
+async def start_interview_from_url(
+    payload: StartInterviewRequest, db: AsyncSession = Depends(get_db)
+) -> JobResponse:
+    existing = await db.execute(select(Job).where(Job.external_job_url == payload.job_url.strip()))
+    job = existing.scalar_one_or_none()
+    if job:
+        inferred_title = None
+        if job.posting_summary:
+            for line in job.posting_summary.splitlines():
+                if line.startswith("Title: "):
+                    inferred_title = line[7:]
+                    break
+        return _job_response(job, inferred_title=inferred_title)
+
+    try:
+        parsed = await parse_job_url(payload.job_url)
+    except httpx.HTTPError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Could not fetch the job posting URL. Check the link and try again.",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    slug = await generate_unique_slug(
+        db,
+        parsed.role,
+        parsed.level,
+        parsed.company_name,
+        parsed.industry.value,
+    )
+
+    job = Job(
+        slug=slug,
+        role=parsed.role,
+        level=parsed.level,
+        industry=parsed.industry,
+        company_name=parsed.company_name,
+        external_job_url=parsed.url,
+        posting_summary=parsed.summary,
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(job)
+    return _job_response(job, inferred_title=parsed.title)
 
 
 @router.get("/api/jobs/{slug}", response_model=JobResponse)
@@ -39,7 +91,13 @@ async def get_job(slug: str, db: AsyncSession = Depends(get_db)) -> JobResponse:
     job = result.scalar_one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    return _job_response(job)
+    inferred_title = None
+    if job.posting_summary:
+        for line in job.posting_summary.splitlines():
+            if line.startswith("Title: "):
+                inferred_title = line[7:]
+                break
+    return _job_response(job, inferred_title=inferred_title)
 
 
 @router.get("/api/interview/{slug}/session/{session_id}", response_model=SessionResponse)
@@ -87,7 +145,14 @@ async def chat(
         db.add(session)
         await db.flush()
 
-    retrieved = await retrieve_chunks(db, str(job.id), payload.message, payload.persona)
+    retrieved = await retrieve_general_chunks(
+        db,
+        job.role,
+        job.level,
+        payload.message,
+        payload.persona,
+        posting_summary=job.posting_summary,
+    )
     context = format_retrieved_context(retrieved)
     citations = [
         SourceCitation(
@@ -110,6 +175,7 @@ async def chat(
         industry=industry,
         company_name=job.company_name or "the company",
         retrieved_context=context,
+        job_posting_context=job.posting_summary or f"Job posting URL: {job.external_job_url or 'unknown'}",
     )
 
     messages = list(session.messages or [])

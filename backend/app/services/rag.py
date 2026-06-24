@@ -4,7 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.models import DocType, Persona
+from app.models import DocType, Level, Persona, Role
 from app.services.llm import get_llm_client
 
 
@@ -17,16 +17,24 @@ class RetrievedChunk:
     score: float
 
 
-async def retrieve_chunks(
+async def retrieve_general_chunks(
     db: AsyncSession,
-    job_id: str,
+    role: Role,
+    level: Level,
     query: str,
     persona: Persona,
+    posting_summary: str | None = None,
     top_k: int | None = None,
 ) -> list[RetrievedChunk]:
+    """Retrieve from the global document library (job_id IS NULL)."""
     top_k = top_k or settings.retrieval_top_k
     llm = get_llm_client()
-    query_embedding = await llm.embed(query)
+
+    search_query = query
+    if posting_summary:
+        search_query = f"{query}\n\nJob posting context:\n{posting_summary[:1500]}"
+
+    query_embedding = await llm.embed(search_query)
     embedding_literal = "[" + ",".join(str(v) for v in query_embedding) + "]"
 
     preferred_doc_type = (
@@ -42,9 +50,11 @@ async def retrieve_chunks(
             dc.metadata->>'doc_type' AS doc_type,
             1 - (dc.embedding <=> :embedding::vector) AS score
         FROM document_chunks dc
-        WHERE dc.job_id = :job_id
+        WHERE dc.job_id IS NULL
         ORDER BY
             CASE WHEN dc.metadata->>'doc_type' = :preferred_doc_type THEN 0 ELSE 1 END,
+            CASE WHEN dc.metadata->>'role' = :role THEN 0 ELSE 1 END,
+            CASE WHEN dc.metadata->>'level' = :level THEN 0 ELSE 1 END,
             dc.embedding <=> :embedding::vector
         LIMIT :top_k
     """)
@@ -53,7 +63,8 @@ async def retrieve_chunks(
         sql,
         {
             "embedding": embedding_literal,
-            "job_id": job_id,
+            "role": role.value,
+            "level": level.value,
             "preferred_doc_type": preferred_doc_type,
             "top_k": top_k,
         },
@@ -76,7 +87,10 @@ async def retrieve_chunks(
 
 def format_retrieved_context(chunks: list[RetrievedChunk]) -> str:
     if not chunks:
-        return "No specific job documents were retrieved. Ask general questions appropriate for the role."
+        return (
+            "No general job description documents were retrieved. "
+            "Ask questions appropriate for the role using the job posting summary."
+        )
     parts = []
     for i, chunk in enumerate(chunks, 1):
         parts.append(
